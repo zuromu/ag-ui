@@ -593,7 +593,7 @@ class TestRealGraphReducerSnapshots(unittest.IsolatedAsyncioTestCase):
         self.assertIn((saved, "done"), intermediate)
 
 
-async def _stream_state_snapshots(agent, stream_events, initial_state):
+async def _stream_state_snapshots(agent, stream_events, initial_state, final_state=None):
     async def fake_stream():
         for ev in stream_events:
             yield ev
@@ -611,7 +611,7 @@ async def _stream_state_snapshots(agent, stream_events, initial_state):
         return getattr(state, "values", {}) or {}
 
     final = MagicMock()
-    final.values = dict(initial_state)
+    final.values = dict(initial_state if final_state is None else final_state)
     final.tasks = []
     final.next = []
     final.metadata = {"writes": {}}
@@ -661,7 +661,7 @@ class TestReducerLoopEdges(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([m.id for m in snapshots[0]["messages"]], ["m-new"])
         self.assertEqual(snapshots[0]["plan_results"], [{"id": 1}, {"id": 2}])
 
-    async def test_reducer_failure_logs_warning_and_overwrites(self):
+    async def test_reducer_failure_logs_warning_and_withholds_state(self):
         def boom(_old, _new):
             raise ValueError("bad reducer")
 
@@ -676,10 +676,60 @@ class TestReducerLoopEdges(unittest.IsolatedAsyncioTestCase):
                 ],
                 {"plan_results": [{"id": 1}]},
             )
-        self.assertEqual(snapshots[0]["plan_results"], [{"id": 2}])
+        # The node output replaced the accumulated value, so it is not
+        # published as reliable; only the checkpoint snapshot at completion
+        # carries plan_results.
+        self.assertEqual([snap["plan_results"] for snap in snapshots], [[{"id": 1}]])
         joined = "\n".join(logs.output)
         self.assertIn("plan_results", joined)
         self.assertIn("bad reducer", joined)
+
+    async def test_failed_reducer_stays_unreliable_across_a_later_node_update(self):
+        """A scalar write in another node must not re-publish the incomplete accumulator."""
+        def boom(_old, _new):
+            raise ValueError("bad reducer")
+
+        agent = make_agent(emit_raw_events=False)
+        agent.graph.channels = {
+            "plan_results": MagicMock(operator=boom),
+            "step_count": MagicMock(operator=operator.add),
+        }
+        with self.assertLogs("ag_ui_langgraph.agent", level="WARNING"):
+            snapshots = await _stream_state_snapshots(
+                agent,
+                [
+                    _chain_start("worker"),
+                    _chain_end("worker", {"plan_results": [{"id": 2}]}),
+                    _chain_start("scorer"),
+                    _chain_end("scorer", {"step_count": 1}),
+                ],
+                {"plan_results": [{"id": 1}], "step_count": 0},
+            )
+        # Termination before reconciliation: the client must never be told the
+        # accumulator is [{"id": 2}], not even through the later scalar-only
+        # snapshot.
+        self.assertEqual([snap.get("plan_results") for snap in snapshots], [[{"id": 1}]])
+
+    async def test_checkpoint_reconciliation_restores_trusted_state(self):
+        """The checkpoint read at completion settles a failed reducer merge."""
+        def boom(_old, _new):
+            raise ValueError("bad reducer")
+
+        agent = make_agent(emit_raw_events=False)
+        agent.graph.channels = {"plan_results": MagicMock(operator=boom)}
+        with self.assertLogs("ag_ui_langgraph.agent", level="WARNING"):
+            snapshots = await _stream_state_snapshots(
+                agent,
+                [
+                    _chain_start("worker"),
+                    _chain_end("worker", {"plan_results": [{"id": 2}]}),
+                ],
+                {"plan_results": [{"id": 1}]},
+                final_state={"plan_results": [{"id": 1}, {"id": 2}]},
+            )
+        # Nothing publishes the failed merge, and the checkpoint snapshot at
+        # completion carries the authoritative accumulated value.
+        self.assertEqual([snap["plan_results"] for snap in snapshots], [[{"id": 1}, {"id": 2}]])
 
     async def test_named_runnable_node_write_is_not_dropped(self):
         """Node name differs from the run name (named runnable as a node)."""

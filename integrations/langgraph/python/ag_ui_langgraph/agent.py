@@ -1859,6 +1859,10 @@ class LangGraphAgent:
             "failed_tool_calls": {},
             "model_made_tool_call": False,
             "state_reliable": True,
+            # State keys whose streamed value came from a failed reducer merge.
+            # They stay unreliable until the checkpoint is read again: the node
+            # output may have dropped writes the reducer would have accumulated.
+            "unreliable_state_keys": set(),
             "active_subagents": {},
             "current_subagent_run_id": None,
             "subagent_task_meta": {},
@@ -2206,6 +2210,10 @@ class LangGraphAgent:
                                 current_graph_state[key] = operator(deepcopy(left), value)
                                 continue
                             except Exception as exc:
+                                # The node output replaced whatever the reducer
+                                # would have accumulated, so this key is not
+                                # trustworthy until the checkpoint is read again.
+                                self.active_run.setdefault("unreliable_state_keys", set()).add(key)
                                 logger.warning(
                                     "Reducer for state key %r failed (%s); "
                                     "overwriting with the node output",
@@ -2216,8 +2224,12 @@ class LangGraphAgent:
                     exiting_node = self.active_run["node_name"] == current_node_name
                     # If output contains any key outside the protocol-internal set
                     # ("messages", "tools", "ag-ui"), the local current_graph_state
-                    # is reliably up-to-date again.
-                    if any(k not in ("messages", "tools", "ag-ui") for k in output):
+                    # is reliably up-to-date again, unless a failed reducer merge
+                    # above left one of its keys incomplete.
+                    if (
+                        any(k not in ("messages", "tools", "ag-ui") for k in output)
+                        and not self.active_run.get("unreliable_state_keys")
+                    ):
                         self.active_run["state_reliable"] = True
 
                 # No exit handling here on purpose. A `should_exit` flag used to be
@@ -2293,7 +2305,7 @@ class LangGraphAgent:
                     self.active_run["prev_node_name"] = self.active_run["node_name"]
                     current_graph_state.update(updated_state)
                     mmtc = self.active_run.get("model_made_tool_call")
-                    state_reliable = self.active_run.get("state_reliable", True)
+                    state_reliable = self.active_run.get("state_reliable", True) and not self.active_run.get("unreliable_state_keys")
                     suppressed = exiting_node and (mmtc or not state_reliable)
                     if suppressed:
                         logger.debug(
@@ -2362,6 +2374,10 @@ class LangGraphAgent:
                     yield single_event
 
             state = await self.graph.aget_state(config)
+
+            # The checkpoint is authoritative, so any key a failed reducer
+            # merge left unreliable is settled now.
+            self.active_run.get("unreliable_state_keys", set()).clear()
 
             # state.tasks can be None on some checkpointers; the previous
             # len() call crashed in that case. A plain truthiness check

@@ -126,6 +126,10 @@ RunMetadata = TypedDict("RunMetadata", {
     "tool_call_owners": NotRequired[Dict[str, Dict[str, str]]],
     "model_made_tool_call": NotRequired[bool],
     "state_reliable": NotRequired[bool],
+    # State keys a failed reducer merge left at the node's raw output. They
+    # stay unreliable until the checkpoint is read again, since the output may
+    # have dropped writes the reducer would have accumulated.
+    "unreliable_state_keys": NotRequired[Set[str]],
     # Message / state data
     "manually_emitted_state": NotRequired[Optional[State]],
     # Reasoning / thinking. Keyed per subagent "lane" (the derived subagent id,
