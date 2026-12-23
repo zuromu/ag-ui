@@ -2354,6 +2354,20 @@ def _serialize_tool_result_data(result_data: Any) -> str:
         raise _ForeignFault(exc, "Tool result is not JSON serializable") from exc
 
 
+def _tool_result_error(result_data: Any, tool_result_content: str) -> str:
+    """The reason to carry on ``ToolMessage.error`` for a failed tool result.
+
+    Strands marks a failure only through ``toolResult.status``; the reason is
+    in the result itself. Text keeps its established unwrapped form (the value
+    the result event already carries), a structured result falls back to its
+    serialized content, and an empty one to a fixed sentence, so a failure is
+    never reported without a reason.
+    """
+    if isinstance(result_data, str) and result_data:
+        return result_data
+    return tool_result_content or "Tool execution failed"
+
+
 async def _forward_inner_agent_events(
     inner_event: Any,
     parent_tool_use: Dict[str, Any],
@@ -7580,6 +7594,14 @@ class StrandsAgent:
                             tool_result_content = _serialize_tool_result_data(
                                 result_data
                             )
+                            # Strands reports a failed tool only on the result's
+                            # status. AG-UI's ToolMessage.error is where a client
+                            # reads it, so the snapshot carries the same reason.
+                            result_error = (
+                                _tool_result_error(result_data, tool_result_content)
+                                if tool_result.get("status") == "error"
+                                else None
+                            )
 
                             # A sub-agent this call spawned ends with its
                             # result, and its messages precede that result in
@@ -7660,13 +7682,17 @@ class StrandsAgent:
                                         role="tool",
                                         content=tool_result_content,
                                         tool_call_id=result_tool_id,
+                                        error=result_error,
                                     )
                                     if prior_result_index is None:
                                         snapshot_messages.append(result_message)
                                     else:
                                         snapshot_messages[prior_result_index] = (
                                             prior_result.model_copy(
-                                                update={"content": tool_result_content}
+                                                update={
+                                                    "content": tool_result_content,
+                                                    "error": result_error,
+                                                }
                                             )
                                         )
                                     yield MessagesSnapshotEvent(

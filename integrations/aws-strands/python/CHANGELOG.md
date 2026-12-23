@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Carry a failed backend tool's status into `MESSAGES_SNAPSHOT`: a Strands `toolResult` with `status: "error"` now sets `ToolMessage.error` to the failure reason, so a client can tell it from a success that returned the same text. `TOOL_CALL_RESULT` still carries content only, since the protocol has no error field there.
+
 - Add `StrandsHarnessAgent`, a separate entry point that serves a Strands harness (`strands-harness`) over AG-UI, Python only. It calls `create_harness` once per thread instead of cloning a template, which a harness does not survive: its context manager, memory and background tasks stay on the template while the tools that need them are carried to every thread. Takes the `create_harness` options as a mapping or a per-thread callable; install `strands-harness` beside this package (it is not a dependency: it needs `strands-agents` 1.65+). Everything after the build is `StrandsAgent`.
 - Publish approvals raised by Strands' own `HumanInTheLoop` gate (`interventions=[HumanInTheLoop()]`, and the harness's `interventions="ask"` / `"smart"`) as `tool_call` approval interrupts, answered with `{"approved": bool}`. They were published as generic interrupts and answered with the generic envelope, which the gate reads as a denial, so no such call could ever be approved.
 - Announce background-task results. Strands hands a finished background task back by writing a tool use and its result into the conversation without streaming either; the client now receives them as a tool call with its result, in `MESSAGES_SNAPSHOT` too, and the model's answers on either side stay separate messages.
