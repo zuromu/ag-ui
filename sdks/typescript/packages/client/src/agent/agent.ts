@@ -367,6 +367,7 @@ export abstract class AbstractAgent {
       this.activeRunCompletionPromise = new Promise<void>((resolve) => {
         resolveActiveRunCompletion = resolve;
       });
+      let finalization: Promise<void> | undefined;
 
       const pipeline = pipe(
         () => {
@@ -420,15 +421,18 @@ export abstract class AbstractAgent {
             threadId: this.threadId,
           });
           this.isRunning = false;
-          void this.onFinalize(input, subscribers);
-          resolveActiveRunCompletion?.();
+          finalization = this.finalizeRun(input, subscribers, resolveActiveRunCompletion);
           resolveActiveRunCompletion = undefined;
           this.activeRunCompletionPromise = undefined;
           this.activeRunDetach$ = undefined;
         }),
       );
 
-      await lastValueFrom(pipeline(of(null)));
+      try {
+        await lastValueFrom(pipeline(of(null)));
+      } finally {
+        await finalization;
+      }
       const newMessages = structuredClone_(this.messages).filter(
         (message: Message) => !currentMessageIds.has(message.id),
       );
@@ -476,6 +480,7 @@ export abstract class AbstractAgent {
       this.activeRunCompletionPromise = new Promise<void>((resolve) => {
         resolveActiveRunCompletion = resolve;
       });
+      let finalization: Promise<void> | undefined;
 
       const pipeline = pipe(
         () => defer(() => this.connect(input)),
@@ -500,17 +505,20 @@ export abstract class AbstractAgent {
         }),
         finalize(() => {
           this.isRunning = false;
-          void this.onFinalize(input, subscribers);
-          resolveActiveRunCompletion?.();
+          finalization = this.finalizeRun(input, subscribers, resolveActiveRunCompletion);
           resolveActiveRunCompletion = undefined;
           this.activeRunCompletionPromise = undefined;
           this.activeRunDetach$ = undefined;
         }),
       );
 
-      // defaultValue prevents EmptyError when catchError returns EMPTY
-      // (e.g. ConnectNotImplementedError path)
-      await lastValueFrom(pipeline(of(null)), { defaultValue: undefined });
+      try {
+        // defaultValue prevents EmptyError when catchError returns EMPTY
+        // (e.g. ConnectNotImplementedError path)
+        await lastValueFrom(pipeline(of(null)), { defaultValue: undefined });
+      } finally {
+        await finalization;
+      }
       const newMessages = structuredClone_(this.messages).filter(
         (message: Message) => !currentMessageIds.has(message.id),
       );
@@ -798,6 +806,23 @@ export abstract class AbstractAgent {
         return {} as AgentStateMutation;
       }),
     );
+  }
+
+  /**
+   * Runs `onFinalize` and then resolves the run's completion, so that the run and
+   * `detachActiveRun` both settle only after an async `onRunFinalized` mutation is applied.
+   * Otherwise that mutation could land after the next run has started and replace its state.
+   */
+  private async finalizeRun(
+    input: RunAgentInput,
+    subscribers: AgentSubscriber[],
+    resolveCompletion: (() => void) | undefined,
+  ): Promise<void> {
+    try {
+      await this.onFinalize(input, subscribers);
+    } finally {
+      resolveCompletion?.();
+    }
   }
 
   protected async onFinalize(input: RunAgentInput, subscribers: AgentSubscriber[]) {
