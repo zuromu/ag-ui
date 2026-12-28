@@ -1104,7 +1104,9 @@ export class MastraAgent extends AbstractAgent {
   }
 
   public clone() {
-    const cloned = new MastraAgent({
+    const cloned = new (this.constructor as new (
+      config: MastraAgentConfig,
+    ) => this)({
       ...this.config,
       agentId: this.nativeAgentId,
     });
