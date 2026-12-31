@@ -479,6 +479,62 @@ describe("MCPAppsMiddleware", () => {
       );
     });
 
+    it.each([false, true])(
+      "removes calls this middleware answered from an explicit success pendingToolCallIds list (error=%s)",
+      async (isError) => {
+        mockListTools.mockResolvedValue({
+          tools: [createMCPToolWithUI("create_view", "ui://diagram")],
+        });
+        mockCallTool.mockResolvedValue({
+          content: [{ type: "text", text: "diagram ready" }],
+          isError,
+        });
+        const agent = new SequenceAgent((input) => {
+          // One turn with two closed calls: the MCP tool c1 and the
+          // frontend tool f1, which the application must answer.
+          const events = [
+            ...toolTurn(input, "create_view", "c1").slice(0, -1),
+            ...toolTurn(input, "ask_user", "f1").slice(1),
+          ];
+          events[events.length - 1] = {
+            ...createRunFinishedEvent(input.runId, input.threadId),
+            outcome: {
+              type: "success",
+              pendingToolCallIds: ["c1", "f1"],
+            },
+          };
+          return events;
+        });
+        const events = await collectEvents(
+          new MCPAppsMiddleware({ mcpServers: [httpServerConfig] }).run(
+            createRunAgentInput(),
+            agent,
+          ),
+        );
+
+        // The middleware ran the MCP call once and emitted its result, even
+        // though the run finished with both calls still listed as pending.
+        expect(mockCallTool).toHaveBeenCalledTimes(1);
+        expect(
+          events.filter((e) => e.type === EventType.TOOL_CALL_RESULT),
+        ).toHaveLength(1);
+
+        // The forwarded finish must no longer name c1, which the middleware
+        // answered; f1 stays for the frontend, in its original position.
+        const finished = events.filter(
+          (e) => e.type === EventType.RUN_FINISHED,
+        );
+        expect(finished).toHaveLength(1);
+        expect(finished[0]).toMatchObject({
+          runId: "test-run",
+          outcome: {
+            type: "success",
+            pendingToolCallIds: ["f1"],
+          },
+        });
+      },
+    );
+
     it("continues from a prerequisite to the UI tool in one run", async () => {
       mockListTools.mockResolvedValue({
         tools: [

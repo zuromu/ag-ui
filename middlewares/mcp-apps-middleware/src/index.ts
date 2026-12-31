@@ -691,7 +691,22 @@ export class MCPAppsMiddleware extends Middleware {
                 );
                 return;
               }
-              subscriber.next(heldRunFinished.event);
+
+              // The client trusts an explicit pendingToolCallIds list over
+              // the stream, but the results above answer some of those calls.
+              // Reconcile the list before forwarding the held finish.
+              const answeredToolCallIds = new Set<string>();
+              for (const message of resultMessages) {
+                if (message.role === "tool" && "toolCallId" in message) {
+                  answeredToolCallIds.add(message.toolCallId);
+                }
+              }
+              subscriber.next(
+                this.withoutAnsweredPendingIds(
+                  heldRunFinished.event as RunFinishedEvent,
+                  answeredToolCallIds,
+                ),
+              );
             } catch (error) {
               subscriber.error(error);
             } finally {
@@ -803,6 +818,35 @@ export class MCPAppsMiddleware extends Middleware {
 
     // Return tool calls that don't have results
     return allToolCalls.filter((tc) => !resolvedToolCallIds.has(tc.id));
+  }
+
+  /**
+   * Remove calls this middleware answered from a success outcome's explicit
+   * `pendingToolCallIds` list. Clients trust a named list over the stream, so
+   * leaving an answered id in it reports a completed call as still pending.
+   * The remaining ids keep their order; events without a named list (or with
+   * none of the answered ids in it) pass through unchanged so the client
+   * derives the list itself. A tool result carrying an error still answers.
+   */
+  private withoutAnsweredPendingIds(
+    event: RunFinishedEvent,
+    answeredIds: ReadonlySet<string>,
+  ): RunFinishedEvent {
+    const outcome = event.outcome;
+    if (outcome?.type !== "success") {
+      return event;
+    }
+    const pending = outcome.pendingToolCallIds;
+    if (!pending || !pending.some((id) => answeredIds.has(id))) {
+      return event;
+    }
+    return {
+      ...event,
+      outcome: {
+        ...outcome,
+        pendingToolCallIds: pending.filter((id) => !answeredIds.has(id)),
+      },
+    };
   }
 
   /**
